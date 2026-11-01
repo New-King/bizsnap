@@ -169,7 +169,7 @@ type Interaction = {
   kind: 'created' | 'updated' | 'meeting';
   source: 'image' | 'text' | 'both';
   attrs: string[];        // 本次动了哪些属性名，如 ['company']
-  background: string;     // 为什么；没有依据则为空字符串
+  background: string;     // 本次记录的原因，确认时由独立调用生成
   meeting?: { title: string; startTime: string; endTime: string; location: string; participants: string[] };
 };
 ```
@@ -245,7 +245,7 @@ type ChatMessage = {
 
 ### 3. 写入路径
 
-六个工具全部只读或只出草案。写库只发生在 `POST /api/threads/:id/confirm`，一个事务包住「多条 interaction + attributes 时间线封口/新值」。任一环节失败整体回滚。
+八个工具全部只读或只出草案。写库只发生在 `POST /api/threads/:id/confirm`，一个事务包住「多条 interaction + attributes 时间线封口/新值」。任一环节失败整体回滚。
 
 `searchCurrent` / `searchHistory` / `embedding` 是派生物，在**事务提交之后**重算：嵌入要发 HTTP 请求，占着写锁等网络会卡死并发确认；嵌入失败也不该让联系人写不进去（该人暂时不参与语义检索，关键词检索照常）。
 
@@ -279,6 +279,8 @@ export const bizAgent = new Agent({
     search_contact: searchContact,
     search_interactions: searchInteractions,
     get_contact_history: getContactHistory,
+    list_contacts: listContacts,
+    list_interactions: listInteractions,
     create_contact: createContact,
     update_contact: updateContact,
     create_meeting: createMeeting,
@@ -307,13 +309,12 @@ export const bizAgent = new Agent({
 8. **时间**：相对时间换算成带偏移 ISO 8601（如 `2026-11-04T15:00:00+08:00`）；没说结束时间按 1 小时。
 9. **字段连带过期**：换行业或换公司时，旧的公司、职位、项目可能不再作数，先问一句再改，不默默沿用。
 
-不写界面文案规则、不写「不要提工具/卡片」这类措辞禁令：模型自己组织语言，需要控制的是回答的信息量，靠工具返回的字段粒度来控。
 
 ### 卡片的硬约束
 
 卡片本身只有类型文案 + 勾选框，不显示任何字段。所以正文必须写清本次要写入什么（建谁、改哪项、什么时间、哪些人参加）；信息不够就先追问，不出卡。
 
-## 八、六个工具
+## 八、八个工具
 
 注册名（模型看到的 `toolName`）必须与下表一致，服务端靠这些字符串判断草案与链路。
 
@@ -360,11 +361,12 @@ export const bizAgent = new Agent({
 
 ### 确认（`routes/confirm.ts`）
 
-1. `confirmCards()` 单事务落库：`create_contact` 新建或按姓名合并、`update_contact` 更新目标属性、`create_meeting` 写一条 meeting 事件；每张卡写一条 interaction，共用同一个 `groupId`
-2. `markCardsConfirmed()` 写 `confirmed_cards`
-3. 事务提交后**立即**推 `written`（客户端拿到就开始写系统通讯录/日历）
-4. 无洞察素材时走 `streamFailureNote`，仍无文字则用 `statusNote()` 模板兜底（几张成了、哪张没成、为什么）
-5. 有素材时 `streamInsight()` 逐字推 `text`，结束后推 `done`
+1. `generateBackgrounds()` 先调一次模型，给这批卡片各生成一段背景；失败就用动作摘要（见第六节第 2 条）
+2. `confirmCards()` 单事务落库：`create_contact` 新建或按姓名合并、`update_contact` 更新目标属性、`create_meeting` 写一条 meeting 事件；每张卡写一条 interaction，共用同一个 `groupId`
+3. `markCardsConfirmed()` 写 `confirmed_cards`
+4. 事务提交后**立即**推 `written`（客户端拿到就开始写系统通讯录/日历）
+5. 无洞察素材时走 `streamFailureNote`，仍无文字则用 `statusNote()` 模板兜底（几张成了、哪张没成、为什么）
+6. 有素材时 `streamInsight()` 逐字推 `text`，结束后推 `done`
 
 洞察只走流，不写入消息表。
 
@@ -522,8 +524,8 @@ iOS 17.0、`PRODUCT_BUNDLE_IDENTIFIER = com.newking.bizsnap`、竖屏、`Info.pl
 1. `server` 骨架：package.json、tsconfig、config、index（Hono 起服务、`/api/health`）
 2. `scripts/check-embedding.ts` 与 `scripts/check-vision.ts` 跑通
 3. `db/`：建表、读写、检索
-4. `mastra/`：agent + prompt + 六个工具（先三个只读，再三个出草案）
-5. `services/`：attributes、embedding、confirm、insight、trace、demo-seed
+4. `mastra/`：agent + prompt + 八个工具（先五个只读，再三个出草案）
+5. `services/`：attributes、embedding、background、confirm、insight、trace、demo-seed
 6. `routes/`：threads、messages、confirm、demo；两条 SSE 流按第十节帧表实现
 7. iOS：XcodeGen 工程 + 主题 + 聊天页 + 抽屉 + 设置
 8. 卡片窄条、多选、确认条、系统写入
@@ -551,7 +553,7 @@ iOS 17.0、`PRODUCT_BUNDLE_IDENTIFIER = com.newking.bizsnap`、竖屏、`Info.pl
 
 ## 十六、硬性约束
 
-- 六个工具只读或只出草案；写库只发生在确认接口，单事务
+- 八个工具只读或只出草案；写库只发生在确认接口，单事务
 - `history` 与检索列只由确认流程派生，任何读取路径不写
 - `background` 由独立调用生成，只用对话里出现的信息；生成不了就用动作摘要
 - 跨会话找人只走数据库检索，不用聊天消息向量召回
